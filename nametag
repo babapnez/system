@@ -1,0 +1,292 @@
+local screenSize = Vector2(guiGetScreenSize())
+local isMenuOpen = false
+
+local fonts = {
+    title  = dxCreateFont(":ar_ui/public/fonts/SFUIBold.ttf", 20)    or "default-bold",
+    header = dxCreateFont(":ar_ui/public/fonts/SFUIBold.ttf", 12)    or "default-bold",
+    normal = dxCreateFont(":ar_ui/public/fonts/SFUIRegular.ttf", 10) or "default",
+    bold   = dxCreateFont(":ar_ui/public/fonts/SFUIBold.ttf", 10)    or "default-bold",
+}
+
+local colors = {
+    primary     = tocolor(0, 180, 110, 255),
+    bg_dark     = tocolor(20, 20, 20, 230),
+    bg_hover    = tocolor(45, 45, 45, 240),
+    bg_active   = tocolor(0, 180, 110, 80),
+    text_normal = tocolor(220, 220, 220, 255),
+    text_active = tocolor(0, 180, 110, 255),
+}
+
+local hudOptions = {
+    hud     = { "modern", "circular", "native", "trilogy", "utopia" },
+    carhud  = { "circular", "native", "trilogy" },
+    minimap = { "modern", "native" },
+}
+
+local function inArea(x, y, w, h)
+    if isCursorShowing() then
+        local cx, cy = getCursorPosition()
+        cx, cy = cx * screenSize.x, cy * screenSize.y
+        return (cx >= x and cx <= x + w and cy >= y and cy <= y + h)
+    end
+    return false
+end
+
+local lastClick = 0
+local function isClicked()
+    if getKeyState("mouse1") and getTickCount() - lastClick > 250 then
+        lastClick = getTickCount()
+        return true
+    end
+    return false
+end
+
+local roundedRects = {}
+local function dxDrawRoundedRectangle(x, y, w, h, radius, clr, postGUI)
+    w, h = math.floor(w), math.floor(h)
+    local key = string.format("%d_%d_%d", w, h, radius)
+    if not roundedRects[key] then
+        local svgData = string.format([[
+            <svg width="%s" height="%s" xmlns="http://www.w3.org/2000/svg">
+                <rect x="0" y="0" width="%s" height="%s" rx="%s" ry="%s" fill="#FFFFFF" stroke="#000000" stroke-opacity="0.3" stroke-width="1.5"/>
+            </svg>
+        ]], w, h, w, h, radius, radius)
+        roundedRects[key] = svgCreate(w, h, svgData)
+    end
+    if roundedRects[key] then
+        dxDrawImage(x, y, w, h, roundedRects[key], 0, 0, 0, clr, postGUI)
+    else
+        dxDrawRectangle(x, y, w, h, clr, postGUI)
+    end
+end
+
+local tickSvgs = {}
+local function drawListMenu(title, x, y, width, itemHeight, items, currentValue, callback)
+    dxDrawText(title, x, y, x + width, y + 20, tocolor(255, 255, 255, 255), 1, fonts.header, "left", "center")
+    y = y + 28
+    for i, item in ipairs(items) do
+        local itemY = y + (i - 1) * (itemHeight + 4)
+        local hover = inArea(x, itemY, width, itemHeight)
+        local active = (currentValue == item)
+        local bgClr = hover and colors.bg_hover or colors.bg_dark
+        if active then bgClr = colors.bg_active end
+        
+        dxDrawRoundedRectangle(x, itemY, width, itemHeight, 3, bgClr)
+        
+        local textClr = active and colors.text_active or colors.text_normal
+        dxDrawText(item, x + 10, itemY, x + width, itemY + itemHeight, textClr, 1, fonts.normal, "left", "center")
+        
+        if active then
+            local tickSize = itemHeight * 0.5
+            if not tickSvgs[tickSize] then
+                local svgData = string.format([[
+                    <svg width="%s" height="%s" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                        <path d="M4 12l4 4L20 6" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+                    </svg>
+                ]], tickSize, tickSize)
+                tickSvgs[tickSize] = svgCreate(tickSize, tickSize, svgData)
+            end
+            
+            if tickSvgs[tickSize] then
+                local tickX = x + width - tickSize - 10
+                local tickY_centered = itemY + (itemHeight / 2) - (tickSize / 2)
+                dxDrawImage(tickX, tickY_centered, tickSize, tickSize, tickSvgs[tickSize], 0, 0, 0, colors.text_active)
+            end
+        end
+        
+        if hover and isClicked() then callback(item) end
+    end
+end
+
+local function drawSegmentedControl(title, x, y, width, height, options, currentValue, callback)
+    dxDrawText(title, x, y, x + width, y + 20, tocolor(255, 255, 255, 220), 1, fonts.normal, "left", "center")
+    y = y + 24
+    local gap = 4
+    local segmentWidth = (width - (#options - 1) * gap) / #options
+    for i, opt in ipairs(options) do
+        local segX = x + (i - 1) * (segmentWidth + gap)
+        local hover = inArea(segX, y, segmentWidth, height)
+        local active = (currentValue == opt.value)
+        local bgClr = hover and colors.bg_hover or colors.bg_dark
+        if active then bgClr = colors.bg_active end
+        dxDrawRoundedRectangle(segX, y, segmentWidth, height, 3, bgClr)
+        local textClr = active and colors.text_active or colors.text_normal
+        dxDrawText(opt.name, segX, y, segX + segmentWidth, y + height, textClr, 1, active and fonts.bold or fonts.normal, "center", "center")
+        if hover and isClicked() then callback(opt.value) end
+    end
+end
+
+local function handleSettingsUpdate(field, value)
+    local settings = getElementData(localPlayer, "nametag_settings") or {}
+    settings[field] = value
+    setElementData(localPlayer, "nametag_settings", settings, false)
+    exports.ar_json:save("nametagSettings", settings)
+end
+
+local function saveAndApplyHud(category, name)
+    local hudPrefs = exports.ar_json:get("hudPreferences") or {}
+    hudPrefs[category] = name
+    exports.ar_json:save("hudPreferences", hudPrefs)
+    exports.ar_hud:setHudComponent(category, name)
+end
+
+local NT = {
+    barGosterimi    = "Bar Gösterimi",
+    ulkeGosterimi   = "Ülke Gösterimi",
+    font            = "Font",
+    yaziYerlestirme = "Yazı Yerleştirme",
+    yaziKenarlik    = "Yazı Kenarlık",
+    idGosterimi     = "ID Gösterimi",
+    bar             = "Bar",
+    kapali          = "Kapalı",
+    yazi            = "Yazı",
+    goster          = "Göster",
+    gizle           = "Gizle",
+    modern          = "Modern",
+    modernB         = "Modern B",
+    native          = "Native",
+    statik          = "Statik",
+    dinamik         = "Dinamik",
+    yok             = "Yok",
+    kalin           = "Kalın",
+    ince            = "İnce",
+    gorunusuAyarla  = "Görünüşü Ayarla",
+    isimEtiketi     = "İsim Etiketi",
+    aracGostergesi  = "Araç Göstergesi",
+    harita          = "Harita",
+    circularSec     = "Circular Seçenekleri",
+    yon             = "Yön",
+    yaziRengi       = "Yazı Rengi",
+    yatay           = "Yatay",
+    dikey           = "Dikey",
+    beyaz           = "Beyaz",
+    siyah           = "Siyah",
+}
+
+local nametagCategories = {
+    { title = NT.barGosterimi,    setting = "type",      options = { { name = NT.bar, value = 1 }, { name = NT.kapali, value = 3 }, { name = NT.yazi, value = 2 } } },
+    { title = NT.ulkeGosterimi,   setting = "tag",       options = { { name = NT.goster, value = 1 }, { name = NT.gizle, value = 2 } } },
+    { title = NT.font,            setting = "font",      options = { { name = NT.modern, value = 2 }, { name = NT.modernB, value = 3 }, { name = NT.native, value = 1 } } },
+    { title = NT.yaziYerlestirme, setting = "placement", options = { { name = NT.statik, value = 2 }, { name = NT.dinamik, value = 1 } } },
+    { title = NT.yaziKenarlik,    setting = "border",    options = { { name = NT.yok, value = 3 }, { name = NT.kalin, value = 1 }, { name = NT.ince, value = 2 } } },
+    { title = NT.idGosterimi,     setting = "id",        options = { { name = NT.goster, value = 1 }, { name = NT.gizle, value = 2 } } },
+}
+
+local function closeMenu()
+    isMenuOpen = false
+    showCursor(false)
+    removeEventHandler("onClientRender", root, renderAppearanceMenu)
+end
+
+local function getHudPref(category)
+    local hudPrefs = exports.ar_json:get("hudPreferences") or {}
+    return hudPrefs[category] or hudOptions[category][1]
+end
+
+local closeSvg = nil -- Kapatma simgesi için SVG değişkeni
+function renderAppearanceMenu()
+    if not isMenuOpen then return end
+
+    local settings = getElementData(localPlayer, "nametag_settings") or {}
+
+    dxDrawImage(0, 0, screenSize.x, screenSize.y, "public/background.png", 0, 0, 0, tocolor(255, 255, 255, 200))
+    dxDrawRectangle(0, 0, screenSize.x, screenSize.y, tocolor(0, 0, 0, 120))
+
+    local menuWidth = 900
+    local startX = (screenSize.x - menuWidth) / 2
+    local startY = (screenSize.y - 400) / 2
+
+    dxDrawText(NT.gorunusuAyarla, startX, startY - 50, startX + 400, startY - 10, colors.primary, 1, fonts.title, "left", "center")
+
+    local closeBtnSize = 32 -- Buton boyutu (kare)
+    local closeX, closeY = startX + menuWidth + 20, startY - 35
+    local closeHover = inArea(closeX - (closeBtnSize/2), closeY - (closeBtnSize/2), closeBtnSize, closeBtnSize)
+    
+    if not closeSvg then
+        local svgData = string.format([[
+            <svg width="%s" height="%s" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path d="M18 6L6 18M6 6l12 12" stroke="#FFFFFF" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </svg>
+        ]], closeBtnSize, closeBtnSize)
+        closeSvg = svgCreate(closeBtnSize, closeBtnSize, svgData)
+    end
+    
+    if closeSvg then
+        dxDrawImage(closeX - (closeBtnSize/2), closeY - (closeBtnSize/2), closeBtnSize, closeBtnSize, closeSvg, 0, 0, 0,
+            closeHover and tocolor(255, 50, 50, 255) or tocolor(200, 200, 200, 200))
+    end
+    
+    if closeHover and isClicked() then closeMenu() end
+
+    local colW = 150
+    local colGap = 20
+    local nametagX = startX + (colW + colGap) * 3 + 10
+
+    drawListMenu("Hud", startX, startY, colW, 32,
+        hudOptions.hud, getHudPref("hud"),
+        function(val) saveAndApplyHud("hud", val) end)
+
+    drawListMenu(NT.aracGostergesi, startX + colW + colGap, startY, colW, 32,
+        hudOptions.carhud, getHudPref("carhud"),
+        function(val) saveAndApplyHud("carhud", val) end)
+
+    drawListMenu(NT.harita, startX + (colW + colGap) * 2, startY, colW, 32,
+        hudOptions.minimap, getHudPref("minimap"),
+        function(val) saveAndApplyHud("minimap", val) end)
+
+    local nametagY = startY
+    dxDrawText(NT.isimEtiketi, nametagX, nametagY, nametagX + 220, nametagY + 20,
+        tocolor(255, 255, 255, 255), 1, fonts.header, "left", "center")
+    nametagY = nametagY + 28
+
+    for _, cat in ipairs(nametagCategories) do
+        drawSegmentedControl(cat.title, nametagX, nametagY, 230, 24, cat.options, settings[cat.setting],
+            function(newValue) handleSettingsUpdate(cat.setting, newValue) end)
+        nametagY = nametagY + 58
+    end
+
+    if getHudPref("hud") == "circular" then
+        local circX = nametagX + 250
+        dxDrawText(NT.circularSec, circX, startY, circX + 200, startY + 20,
+            tocolor(255, 255, 255, 255), 1, fonts.header, "left", "center")
+        drawSegmentedControl(NT.yon, circX, startY + 28, 200, 24, {
+            { name = NT.yatay, value = "horizontal" },
+            { name = NT.dikey, value = "vertical" },
+        }, exports.ar_hud:getHudComponentOption("circular", "direction") or "horizontal", function(val)
+            exports.ar_hud:setHudComponentOption("circular", "direction", val)
+        end)
+        drawSegmentedControl(NT.yaziRengi, circX, startY + 86, 200, 24, {
+            { name = NT.beyaz, value = "gray" },
+            { name = NT.siyah, value = "black" },
+        }, exports.ar_hud:getHudComponentOption("circular", "textColor") or "gray", function(val)
+            exports.ar_hud:setHudComponentOption("circular", "textColor", val)
+        end)
+    end
+end
+
+addCommandHandler("nametag", function()
+    if not getElementData(localPlayer, "logged") then return end
+    isMenuOpen = not isMenuOpen
+    showCursor(isMenuOpen)
+    if isMenuOpen then
+        addEventHandler("onClientRender", root, renderAppearanceMenu)
+    else
+        removeEventHandler("onClientRender", root, renderAppearanceMenu)
+    end
+end)
+
+function loadSettings()
+    local data = exports.ar_json:get("nametagSettings") or {}
+    setElementData(localPlayer, "nametag_settings", {
+        font      = data.font      or 1,
+        type      = data.type      or 1,
+        id        = data.id        or 1,
+        border    = data.border    or 1,
+        tag       = data.tag       or 1,
+        placement = data.placement or 1,
+        color     = data.color     or 1,
+    }, false)
+    return true
+end
+addEvent("nametag.loadSettings", true)
+addEventHandler("nametag.loadSettings", root, loadSettings)
